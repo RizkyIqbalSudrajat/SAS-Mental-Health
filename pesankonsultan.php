@@ -2,13 +2,126 @@
 session_start();
 require 'koneksi.php';
 
-// PROTEKSI HALAMAN: Hanya Konsultan yang boleh mengakses
+// PROTEKSI HALAMAN: Mencegah diakses tanpa login sebagai Konsultan
 if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Konsultan') {
     header("Location: login.php");
     exit;
 }
-?>
 
+$id_konsultan = $_SESSION['id_user'];
+$nama_konsultan = isset($_SESSION['nama']) ? $_SESSION['nama'] : "Konsultan";
+
+// =========================================================================
+// LOGIKA 1: MENGIRIM PESAN BARU
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['kirim_pesan'])) {
+    $id_penerima = mysqli_real_escape_string($koneksi, $_POST['id_penerima']);
+    $isi_pesan = mysqli_real_escape_string($koneksi, $_POST['isi_pesan']);
+    // Mengecek apakah konsultan sedang membalas di room anonim
+    $is_anonim = isset($_POST['is_anonim']) && $_POST['is_anonim'] == '1' ? 1 : 0;
+    
+    if (!empty(trim($isi_pesan))) {
+        // Jika sedang di chat anonim, pastikan balasan konsultan juga mengandung tag anonim
+        if ($is_anonim) {
+            $isi_pesan = "[ANONIM]" . $isi_pesan;
+        }
+        
+        $query_insert = "INSERT INTO chat (id_pengirim, id_penerima, isi_pesan) VALUES ('$id_konsultan', '$id_penerima', '$isi_pesan')";
+        mysqli_query($koneksi, $query_insert);
+    }
+    
+    header("Location: pesankonsultan.php?id_penerima=$id_penerima&anonim=$is_anonim");
+    exit;
+}
+
+// =========================================================================
+// LOGIKA 2: FETCHING DAFTAR KONTAK (ADMIN, PASIEN, DAN PASIEN ANONIM)
+// =========================================================================
+$admin_contacts = [];
+$pasien_contacts = [];
+$anonim_contacts = [];
+// 2A. Ambil Data Semua Admin
+$q_admin = mysqli_query($koneksi, "SELECT id_user, nama, foto_profil, role FROM users WHERE role = 'Admin'");
+while ($row_admin = mysqli_fetch_assoc($q_admin)) {
+    $row_admin['is_anonim'] = 0;
+    $row_admin['display_name'] = $row_admin['nama']; // <-- Memanggil nama asli admin dari database
+    $admin_contacts[] = $row_admin;
+}
+
+// 2B. Ambil Data Pasien (Hanya yang memiliki riwayat sesi dengan konsultan ini)
+$q_pasien = mysqli_query($koneksi, "
+    SELECT DISTINCT u.id_user, u.nama, u.foto_profil, u.role
+    FROM users u
+    JOIN sesi_konsultasi s ON u.id_user = s.id_pasien
+    WHERE s.id_konsultan = '$id_konsultan' AND u.role = 'Pasien'
+");
+while ($row_pasien = mysqli_fetch_assoc($q_pasien)) {
+    $row_pasien['is_anonim'] = 0;
+    $row_pasien['display_name'] = $row_pasien['nama'];
+    $pasien_contacts[] = $row_pasien;
+}
+
+// 2C. Ambil Kontak Anonim (Pasien yang pernah kirim pesan [ANONIM] ke konsultan ini)
+$q_anon = mysqli_query($koneksi, "
+    SELECT DISTINCT id_pengirim 
+    FROM chat 
+    WHERE id_penerima = '$id_konsultan' AND isi_pesan LIKE '[ANONIM]%'
+");
+while ($row_anon = mysqli_fetch_assoc($q_anon)) {
+    $anon_id = $row_anon['id_pengirim'];
+    // Membuat hash acak untuk menyamarkan ID asli pasien secara visual
+    $hash_id = strtoupper(substr(md5($anon_id . "SAS_SALT"), 0, 5));
+    
+    $anonim_contacts[] = [
+        'id_user' => $anon_id,
+        'nama' => 'Pasien Anonim #' . $hash_id,
+        'foto_profil' => '',
+        'role' => 'Anonim',
+        'is_anonim' => 1,
+        'display_name' => 'Pasien Anonim #' . $hash_id
+    ];
+}
+
+// Gabungkan semua kontak
+$contacts = array_merge($admin_contacts, $pasien_contacts, $anonim_contacts);
+
+// =========================================================================
+// LOGIKA 3: MENENTUKAN KONTAK AKTIF & FETCHING PESAN
+// =========================================================================
+$active_id = isset($_GET['id_penerima']) ? $_GET['id_penerima'] : (count($contacts) > 0 ? $contacts[0]['id_user'] : null);
+$active_anonim = isset($_GET['anonim']) && $_GET['anonim'] == '1' ? 1 : 0;
+$active_contact = null;
+
+foreach ($contacts as $c) {
+    if ($c['id_user'] == $active_id && $c['is_anonim'] == $active_anonim) {
+        $active_contact = $c;
+        break;
+    }
+}
+
+// Fetching riwayat pesan
+$messages = [];
+if ($active_id) {
+    $q_msg = mysqli_query($koneksi, "
+        SELECT * FROM chat 
+        WHERE (id_pengirim = '$id_konsultan' AND id_penerima = '$active_id') 
+           OR (id_pengirim = '$active_id' AND id_penerima = '$id_konsultan')
+        ORDER BY waktu_kirim ASC
+    ");
+    
+    while ($m = mysqli_fetch_assoc($q_msg)) {
+        $is_msg_anonim = (strpos($m['isi_pesan'], '[ANONIM]') === 0);
+        
+        // Memisahkan pesan publik dan pesan anonim
+        if ($active_anonim && $is_msg_anonim) {
+            $m['isi_pesan'] = substr($m['isi_pesan'], 8); // Hapus tulisan [ANONIM]
+            $messages[] = $m;
+        } elseif (!$active_anonim && !$is_msg_anonim) {
+            $messages[] = $m;
+        }
+    }
+}
+?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -16,88 +129,73 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Konsultan') {
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Pesan & Chat - BAC MentalHealth</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Inter', sans-serif; }
-        .dashboard-body { background-color: #f1f5f9; padding: 0; align-items: flex-start; display: block; }
+        
+        .dashboard-body { background-color: #f1f5f9; padding: 0; align-items: flex-start; }
         .dashboard-layout { display: flex; width: 100%; min-height: 100vh; }
         
-        /* --- SIDEBAR --- */
-        .sidebar { width: 260px; background: linear-gradient(180deg, #0369a1 0%, #0f766e 100%); color: white; display: flex; flex-direction: column; position: fixed; height: 100vh; z-index: 1000; transition: left 0.3s ease; }
+        /* SIDEBAR KONSULTAN */
+        .sidebar { width: 260px; background: linear-gradient(180deg, #0369a1 0%, #0f766e 100%); color: white; display: flex; flex-direction: column; position: fixed; height: 100vh; z-index: 1000; transition: left 0.3s ease;}
         .sidebar-header { padding: 30px 20px; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center;}
         .sidebar-header h2 { font-size: 1.5rem; margin-bottom: 5px; }
         .sidebar-header p { font-size: 0.85rem; color: #bae6fd; }
         .close-sidebar-btn { display: none; background: none; border: none; color: white; font-size: 1.5rem; cursor: pointer; }
-        .sidebar-menu { list-style: none; padding: 20px 0; flex: 1; }
+        .sidebar-menu { list-style: none; padding: 20px 0; flex: 1; overflow-y: auto;}
         .sidebar-menu li a { display: block; padding: 15px 25px; color: rgba(255,255,255,0.8); text-decoration: none; font-weight: 500; transition: all 0.3s; }
         .sidebar-menu li:hover a, .sidebar-menu li.active a { background: rgba(255,255,255,0.1); color: white; border-left: 4px solid #bae6fd; }
         .sidebar-footer { padding: 20px; border-top: 1px solid rgba(255,255,255,0.1); }
         .logout-btn { color: #fca5a5; text-decoration: none; font-weight: 600; display: block; }
-        
-        /* --- MAIN CONTENT & TOPBAR --- */
-        .main-content { flex: 1; margin-left: 260px; padding: 30px 40px; display: flex; flex-direction: column; height: 100vh; }
-        .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+
+        .main-content { flex: 1; margin-left: 260px; }
+        .topbar { display: flex; justify-content: space-between; align-items: center; }
         .topbar-left { display: flex; align-items: center; gap: 15px; }
         .menu-btn { display: none; background: none; border: none; font-size: 1.5rem; color: #1e293b; cursor: pointer; }
         .topbar h1 { color: #1e293b; font-size: 1.8rem; }
-        .text-muted { color: #64748b; margin-top: 5px; font-size: 0.95rem; }
-        .avatar { font-size: 2.5rem; background: white; padding: 5px; border-radius: 50%; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+        .text-muted { color: #64748b; margin-top: 5px; }
 
-        /* --- CHAT APPLICATION LAYOUT --- */
-        .chat-wrapper { display: flex; flex: 1; background: #ffffff; border-radius: 15px; box-shadow: 0 4px 20px rgba(0,0,0,0.05); overflow: hidden; border: 1px solid #e2e8f0; margin-bottom: 20px; }
+        /* CHAT LAYOUT */
+        .chat-app-container { display: flex; background: #ffffff; border-radius: 15px; box-shadow: 0 5px 25px rgba(0,0,0,0.05); flex-grow: 1; overflow: hidden; border: 1px solid #e2e8f0; }
         
-        /* 1. CONTACT LIST (KIRI) */
-        .contact-sidebar { width: 320px; background: #f8fafc; border-right: 1px solid #e2e8f0; display: flex; flex-direction: column; flex-shrink: 0;}
-        .contact-search { padding: 20px; border-bottom: 1px solid #e2e8f0; }
-        .contact-search input { width: 100%; padding: 12px 15px; border-radius: 8px; border: 1px solid #cbd5e1; outline: none; font-size: 0.9rem; }
-        .contact-search input:focus { border-color: #0d9488; }
-        .contact-list { flex: 1; overflow-y: auto; }
-        
-        .contact-item { display: flex; align-items: center; gap: 15px; padding: 15px 20px; border-bottom: 1px solid #e2e8f0; cursor: pointer; transition: all 0.2s; }
+        .chat-sidebar { width: 320px; border-right: 1px solid #e2e8f0; display: flex; flex-direction: column; background: #f8fafc; flex-shrink: 0;}
+        .chat-search { padding: 15px; border-bottom: 1px solid #e2e8f0; }
+        .chat-search input { width: 100%; padding: 10px 15px; border-radius: 20px; border: 1px solid #cbd5e1; outline: none; background: #ffffff; }
+        .contact-list { overflow-y: auto; flex-grow: 1; }
+        .contact-category { font-size: 0.8rem; font-weight: 700; color: #94a3b8; text-transform: uppercase; padding: 15px 15px 5px 15px; }
+        .contact-item { display: flex; align-items: center; padding: 15px; gap: 12px; cursor: pointer; transition: background 0.2s; border-bottom: 1px solid #f1f5f9; text-decoration: none;}
         .contact-item:hover { background: #f1f5f9; }
-        .contact-item.active { background: #e0f2fe; border-left: 4px solid #0ea5e9; }
+        .contact-item.active { background: #ccfbf1; border-left: 4px solid #0d9488; }
+        .contact-item.anonim.active { background: #ede9fe; border-left: 4px solid #8b5cf6; }
         
-        .contact-avatar { width: 45px; height: 45px; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-weight: bold; font-size: 1.1rem; flex-shrink: 0; }
-        .contact-avatar.anon { background: #cbd5e1; color: #334155; }
-        .contact-avatar.patient { background: #dbeafe; color: #0369a1; }
+        .contact-info { flex-grow: 1; overflow: hidden; }
+        .contact-info h4 { font-size: 0.95rem; color: #1e293b; margin-bottom: 3px; }
+        .contact-info p { font-size: 0.85rem; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         
-        .contact-info { flex: 1; overflow: hidden; }
-        .contact-name { font-size: 0.95rem; color: #1e293b; font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; }
-        .contact-time { font-size: 0.75rem; color: #94a3b8; font-weight: 400; }
-        .contact-preview { font-size: 0.85rem; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .unread-badge { background: #ef4444; color: white; font-size: 0.7rem; font-weight: bold; padding: 2px 6px; border-radius: 20px; float: right; margin-top: -5px; }
-
-        /* 2. CHAT AREA (KANAN) */
-        .chat-area { flex: 1; display: flex; flex-direction: column; background: #ffffff; }
+        .user-avatar { width: 45px; height: 45px; background: #e0f2fe; color: #0369a1; font-weight: 700; font-size: 1.1rem; display: flex; justify-content: center; align-items: center; border-radius: 50%; flex-shrink: 0; object-fit: cover;}
         
-        .chat-header { padding: 20px 25px; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;}
-        .chat-header-info { display: flex; align-items: center; gap: 15px; }
+        /* CHAT ROOM */
+        .chat-room-area { flex-grow: 1; display: flex; flex-direction: column; background: #ffffff; }
+        .chat-room-header { display: flex; align-items: center; gap: 15px; padding: 20px; border-bottom: 1px solid #e2e8f0; background: #ffffff; flex-shrink: 0;}
         .btn-back-chat { display: none; background: none; border: none; font-size: 1.5rem; color: #475569; cursor: pointer; padding-right: 10px; }
-        .chat-header-info h3 { font-size: 1.1rem; color: #1e293b; }
-        .status-online { font-size: 0.8rem; color: #10b981; font-weight: 500; display: flex; align-items: center; gap: 5px; }
-        .status-online::before { content: ''; display: inline-block; width: 8px; height: 8px; background: #10b981; border-radius: 50%; }
         
-        .chat-actions button { background: transparent; border: 1px solid #cbd5e1; color: #475569; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600; transition: 0.2s; }
-        .chat-actions button:hover { background: #f1f5f9; color: #1e293b; }
+        .chat-messages { flex-grow: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 15px; background: #f8fafc; }
+        .message { display: flex; flex-direction: column; max-width: 70%; }
+        .message.received { align-self: flex-start; }
+        .message.sent { align-self: flex-end; align-items: flex-end; }
+        .bubble { padding: 12px 18px; border-radius: 15px; font-size: 0.95rem; line-height: 1.5; word-wrap: break-word;}
+        .message.received .bubble { background: #ffffff; color: #334155; border: 1px solid #e2e8f0; border-bottom-left-radius: 2px; }
+        .message.sent .bubble { background: #0d9488; color: #ffffff; border-bottom-right-radius: 2px; }
+        .message.sent.anon-bg .bubble { background: #8b5cf6; } /* Warna ungu saat membalas ke room anonim */
+        .timestamp { font-size: 0.75rem; color: #94a3b8; margin-top: 5px; }
 
-        .chat-messages { flex: 1; padding: 25px; overflow-y: auto; background: #f8fafc; display: flex; flex-direction: column; gap: 15px; }
-        
-        .msg-bubble { max-width: 70%; padding: 12px 18px; border-radius: 15px; font-size: 0.95rem; line-height: 1.5; position: relative; }
-        .msg-time { font-size: 0.7rem; margin-top: 5px; opacity: 0.7; text-align: right; display: block; }
-        
-        .msg-received { background: #ffffff; color: #334155; border: 1px solid #e2e8f0; border-bottom-left-radius: 4px; align-self: flex-start; box-shadow: 0 2px 5px rgba(0,0,0,0.02); }
-        .msg-sent { background: #0d9488; color: white; border-bottom-right-radius: 4px; align-self: flex-end; box-shadow: 0 2px 5px rgba(13,148,136,0.1); }
+        .chat-input-area { display: flex; padding: 15px 20px; background: #ffffff; border-top: 1px solid #e2e8f0; gap: 10px; align-items: center; flex-shrink: 0;}
+        .attach-btn { background: none; border: none; font-size: 1.5rem; cursor: pointer; color: #64748b; }
+        .chat-input-area input { flex-grow: 1; padding: 12px 20px; border: 1px solid #cbd5e1; border-radius: 25px; outline: none; font-size: 0.95rem; }
+        .chat-input-area input:focus { border-color: #0d9488; }
+        .send-btn { background: #0d9488; color: white; border: none; padding: 12px 20px; border-radius: 25px; font-weight: bold; cursor: pointer; transition: background 0.2s; }
+        .send-btn:hover { background: #0f766e; }
 
-        .chat-input-box { padding: 20px 25px; border-top: 1px solid #e2e8f0; display: flex; gap: 15px; align-items: center; background: #ffffff; flex-shrink: 0;}
-        .btn-attach { background: #f1f5f9; color: #64748b; border: none; width: 45px; height: 45px; border-radius: 50%; cursor: pointer; font-size: 1.2rem; transition: 0.2s; display: flex; align-items: center; justify-content: center;}
-        .btn-attach:hover { background: #e2e8f0; color: #1e293b; }
-        .chat-input-box input { flex: 1; padding: 15px 20px; border-radius: 25px; border: 1px solid #cbd5e1; outline: none; font-size: 0.95rem; background: #f8fafc; transition: 0.2s; }
-        .chat-input-box input:focus { border-color: #0d9488; background: #ffffff; }
-        .btn-send { background: #0ea5e9; color: white; border: none; width: 45px; height: 45px; border-radius: 50%; display: flex; justify-content: center; align-items: center; cursor: pointer; font-size: 1.2rem; transition: 0.2s; }
-        .btn-send:hover { background: #0284c7; transform: scale(1.05); }
-
-        /* WARNING BANNER */
-        .warning-banner { background-color: #fef3c7; color: #b45309; padding: 10px; text-align: center; font-size: 0.9rem; font-weight: 600; border-bottom: 1px solid #fde68a; width: 100%; z-index: 100; flex-shrink: 0;}
+        .anon-banner { background: #ede9fe; color: #6d28d9; padding: 10px 20px; text-align: center; font-size: 0.85rem; border-bottom: 1px solid #ddd6fe; flex-shrink: 0;}
 
         /* =======================================================
            RESPONSIVE MOBILE CSS
@@ -109,64 +207,25 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Konsultan') {
             .sidebar { left: -280px; transition: 0.3s ease; z-index: 1000; }
             .sidebar.open { left: 0; }
             .close-sidebar-btn { display: block; }
+            .menu-btn { display: block; }
             
             .main-content { margin-left: 0 !important; padding: 15px !important; }
+            .topbar { flex-direction: column; align-items: flex-start; gap: 15px; margin-bottom: 20px !important; }
+            .topbar-left { display: flex; align-items: center; width: 100%; }
+            .topbar-left h1 { font-size: 1.4rem; }
             
-            /* HEADER RESPONSIVE FIX */
-            .topbar { 
-                display: flex !important;
-                flex-direction: row !important;
-                align-items: flex-start !important; 
-                justify-content: space-between !important;
-                gap: 10px !important;
-                margin-bottom: 20px !important;
-                position: relative !important;
-            }
-            .topbar-left, .topbar > div:first-child { 
-                display: flex !important; 
-                align-items: flex-start !important; 
-                flex: 1 !important; 
-                gap: 12px !important;
-            }
-            .topbar h1 { 
-                font-size: 1.25rem !important; 
-                line-height: 1.3 !important;
-                margin-bottom: 4px !important;
-                margin-top: 2px !important;
-            }
-            .topbar .text-muted {
-                font-size: 0.8rem !important; 
-                line-height: 1.4 !important;
-            }
-            .user-profile, .topbar > a { 
-                position: static !important;
-                flex-shrink: 0 !important;
-                margin-top: 2px !important;
-            }
-            .avatar { width: 42px !important; height: 42px !important; font-size: 2rem !important; padding: 2px !important; }
+            .chat-app-container { flex-direction: column; border-radius: 10px; }
+            .chat-sidebar { width: 100%; display: flex; border-right: none; }
+            .chat-room-area { display: none; width: 100%; }
             
-            .menu-btn {
-                display: block;
-                margin-top: 0px !important;
-                padding-right: 5px !important;
-                font-size: 1.8rem !important;
-            }
-            
-            /* Toggle Chat Layout untuk Mobile */
-            .chat-wrapper { flex-direction: column; border-radius: 10px; }
-            .contact-sidebar { width: 100%; display: flex; border-right: none; }
-            .chat-area { display: none; width: 100%; }
-            
-            /* Ketika chat room sedang dibuka di mobile */
-            .chat-wrapper.show-chat .contact-sidebar { display: none; }
-            .chat-wrapper.show-chat .chat-area { display: flex; }
+            .chat-app-container.show-chat .chat-sidebar { display: none; }
+            .chat-app-container.show-chat .chat-room-area { display: flex; }
             .btn-back-chat { display: block; }
             
             .chat-messages { padding: 15px; }
-            .chat-input-box { padding: 12px 15px; gap: 10px; }
-            .chat-header { padding: 12px 15px; }
-            .msg-bubble { max-width: 85%; }
-            .chat-actions { display: none; } /* Sembunyikan aksi berlebihan di layar kecil */
+            .chat-input-area { padding: 12px 15px; gap: 10px; }
+            .chat-room-header { padding: 12px 15px; }
+            .message { max-width: 85%; }
         }
     </style>
 </head>
@@ -197,100 +256,145 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Konsultan') {
             </div>
         </aside>
 
-        <main class="main-content">
-            
-            <div class="warning-banner">
-                ⚠️ Perhatian: Halaman ini hanya desain UI (Mockup) dan belum berfungsi penuh ke database.
-            </div>
-
-            <header class="topbar" style="margin-top: 15px;">
+        <main class="main-content" style="display: flex; flex-direction: column; height: 100vh; padding: 20px 30px;">
+            <header class="topbar" style="margin-top: 15px; margin-bottom: 20px;">
                 <div class="topbar-left">
                     <button class="menu-btn" onclick="toggleSidebar()">☰</button>
                     <div>
                         <h1>Pesan & Ruang Obrolan</h1>
-                        <p class="text-muted">Balas pesan pasien, baik dari sesi aktif maupun pertanyaan anonim.</p>
+                        <p class="text-muted">Balas pesan pasien Anda, baik dari sesi aktif maupun anonim.</p>
                     </div>
                 </div>
             </header>
 
-            <div class="chat-wrapper" id="chatWrapper">
+            <div class="chat-app-container <?php echo isset($_GET['id_penerima']) ? 'show-chat' : ''; ?>" id="chatWrapper">
                 
-                <div class="contact-sidebar">
-                    <div class="contact-search">
-                        <input type="text" placeholder="Cari nama pasien atau pesan...">
+                <div class="chat-sidebar">
+                    <div class="chat-search">
+                        <input type="text" placeholder="Cari nama atau pesan...">
                     </div>
+                    
                     <div class="contact-list">
-                        
-                        <div class="contact-item active" onclick="openChatMobile()">
-                            <div class="contact-avatar anon">🕵️</div>
-                            <div class="contact-info">
-                                <div class="contact-name">Anonim #892 <span class="contact-time">10:45</span></div>
-                                <div class="contact-preview">Saya tidak tahu pasti dok, tiba... <span class="unread-badge">1</span></div>
-                            </div>
-                        </div>
+                        <?php
+                        // Merender Admin
+                        if (count($admin_contacts) > 0) {
+                            echo '<div class="contact-category">Bantuan Sistem</div>';
+                            foreach ($admin_contacts as $c) {
+                                $is_active = ($c['id_user'] == $active_id && $c['is_anonim'] == $active_anonim) ? 'active' : '';
+                                $foto_c = !empty($c['foto_profil']) ? 'uploads/profil/' . $c['foto_profil'] : 'https://ui-avatars.com/api/?name=Admin&background=1e293b&color=fff';
+                                echo "
+                                <a href='pesankonsultan.php?id_penerima={$c['id_user']}&anonim=0' class='contact-item {$is_active}' onclick='openChatMobile()'>
+                                    <img src='{$foto_c}' class='user-avatar' alt='Avatar'>
+                                    <div class='contact-info'>
+                                        <h4>{$c['display_name']}</h4>
+                                        <p>Admin SAS Mental Health</p>
+                                    </div>
+                                </a>";
+                            }
+                        }
 
-                        <div class="contact-item" onclick="openChatMobile()">
-                            <div class="contact-avatar patient">AS</div>
-                            <div class="contact-info">
-                                <div class="contact-name">Andi Setiawan <span class="contact-time">Kemarin</span></div>
-                                <div class="contact-preview">Terima kasih atas sesinya hari ini dok.</div>
-                            </div>
-                        </div>
+                        // Merender Pasien Biasa
+                        if (count($pasien_contacts) > 0) {
+                            echo '<div class="contact-category">Pasien Anda</div>';
+                            foreach ($pasien_contacts as $c) {
+                                $is_active = ($c['id_user'] == $active_id && $c['is_anonim'] == $active_anonim) ? 'active' : '';
+                                $foto_c = !empty($c['foto_profil']) ? 'uploads/profil/' . $c['foto_profil'] : 'https://ui-avatars.com/api/?name=' . urlencode($c['display_name']) . '&background=e0f2fe&color=0369a1';
+                                echo "
+                                <a href='pesankonsultan.php?id_penerima={$c['id_user']}&anonim=0' class='contact-item {$is_active}' onclick='openChatMobile()'>
+                                    <img src='{$foto_c}' class='user-avatar' alt='Avatar'>
+                                    <div class='contact-info'>
+                                        <h4>{$c['display_name']}</h4>
+                                        <p>Pasien</p>
+                                    </div>
+                                </a>";
+                            }
+                        }
 
-                        <div class="contact-item" onclick="openChatMobile()">
-                            <div class="contact-avatar patient">BR</div>
-                            <div class="contact-info">
-                                <div class="contact-name">Budi Raharjo <span class="contact-time">Senin</span></div>
-                                <div class="contact-preview">Dok, apakah saya boleh reschedule...</div>
-                            </div>
-                        </div>
-
+                        // Merender Kontak Anonim (Kontak Baru Terpisah)
+                        if (count($anonim_contacts) > 0) {
+                            echo '<div class="contact-category">Pesan Anonim Masuk</div>';
+                            foreach ($anonim_contacts as $c) {
+                                $is_active = ($c['id_user'] == $active_id && $c['is_anonim'] == $active_anonim) ? 'active anonim' : '';
+                                // Gunakan avatar samaran
+                                $foto_c = 'https://ui-avatars.com/api/?name=🕵️&background=f3e8ff&color=7e22ce';
+                                echo "
+                                <a href='pesankonsultan.php?id_penerima={$c['id_user']}&anonim=1' class='contact-item {$is_active}' onclick='openChatMobile()'>
+                                    <img src='{$foto_c}' class='user-avatar' alt='Avatar'>
+                                    <div class='contact-info'>
+                                        <h4 style='color: #6d28d9;'>{$c['display_name']}</h4>
+                                        <p>Identitas Dirahasiakan</p>
+                                    </div>
+                                </a>";
+                            }
+                        }
+                        ?>
                     </div>
                 </div>
 
-                <div class="chat-area">
-                    <div class="chat-header">
-                        <div class="chat-header-info">
-                            <button class="btn-back-chat" onclick="closeChatMobile()">⬅</button>
-
-                            <div class="contact-avatar anon" style="width:50px; height:50px; font-size:1.5rem;">🕵️</div>
+                <div class="chat-room-area">
+                    <?php if ($active_contact): 
+                        if ($active_contact['is_anonim']) {
+                            $foto_active = 'https://ui-avatars.com/api/?name=🕵️&background=f3e8ff&color=7e22ce';
+                        } else {
+                            $foto_active = !empty($active_contact['foto_profil']) ? 'uploads/profil/' . $active_contact['foto_profil'] : 'https://ui-avatars.com/api/?name=' . urlencode($active_contact['display_name']) . '&background=e0f2fe&color=0369a1';
+                        }
+                    ?>
+                        <div class="chat-room-header">
+                            <button class="btn-back-chat" onclick="closeChatMobile(event)">⬅</button>
+                            <img src="<?php echo htmlspecialchars($foto_active); ?>" class="user-avatar" alt="Avatar">
                             <div>
-                                <h3>Anonim #892</h3>
-                                <span class="status-online">Online</span>
+                                <h3 style="font-size: 1.1rem; color: #1e293b;"><?php echo htmlspecialchars($active_contact['display_name']); ?></h3>
                             </div>
                         </div>
-                        <div class="chat-actions">
-                            <button>Lihat Profil (Tersembunyi)</button>
-                            <button style="color: #ef4444; border-color: #fca5a5;">Akhiri Sesi Obrolan</button>
-                        </div>
-                    </div>
 
-                    <div class="chat-messages" id="chatMessages">
-                        <div style="text-align: center; margin-bottom: 10px;">
-                            <span style="background: #e2e8f0; color: #475569; font-size: 0.75rem; padding: 4px 10px; border-radius: 10px;">Hari Ini</span>
+                        <?php if ($active_anonim): ?>
+                            <div class="anon-banner">
+                                🎭 Anda membalas pasien dalam mode Anonim. Identitas asli pasien telah disamarkan.
+                            </div>
+                        <?php endif; ?>
+
+                        <div class="chat-messages" id="chatMessages">
+                            <?php 
+                            if (count($messages) > 0) {
+                                foreach ($messages as $m) {
+                                    $is_sent_by_me = ($m['id_pengirim'] == $id_konsultan);
+                                    $class_msg = $is_sent_by_me ? 'sent' : 'received';
+                                    
+                                    // Jika di mode anonim, tambahkan class 'anon-bg' agar balon chat warnanya berbeda
+                                    if ($is_sent_by_me && $active_anonim) {
+                                        $class_msg .= ' anon-bg';
+                                    }
+
+                                    $waktu = date('H:i', strtotime($m['waktu_kirim']));
+                            ?>
+                                <div class="message <?php echo $class_msg; ?>">
+                                    <div class="bubble"><?php echo nl2br(htmlspecialchars($m['isi_pesan'])); ?></div>
+                                    <div class="timestamp"><?php echo $waktu; ?></div>
+                                </div>
+                            <?php 
+                                }
+                            } else {
+                                echo "<div style='text-align:center; color:#94a3b8; margin-top:20px; font-size:0.9rem;'>Belum ada riwayat pesan di ruangan ini.</div>";
+                            }
+                            ?>
                         </div>
 
-                        <div class="msg-bubble msg-received">
-                            Halo dok, saya merasa sangat cemas hari ini. Padahal tidak ada kejadian apa-apa, tapi dada saya berdebar kencang sejak pagi.
-                            <span class="msg-time">10:30 WIB</span>
-                        </div>
+                        <form action="" method="POST" class="chat-input-area">
+                            <input type="hidden" name="id_penerima" value="<?php echo $active_id; ?>">
+                            <input type="hidden" name="is_anonim" value="<?php echo $active_anonim; ?>">
+                            
+                            <button type="button" class="attach-btn" onclick="alert('Fitur lampiran belum tersedia.')">📎</button>
+                            <input type="text" name="isi_pesan" placeholder="Ketik balasan Anda di sini..." required autocomplete="off">
+                            <button type="submit" name="kirim_pesan" class="send-btn" style="<?php echo $active_anonim ? 'background:#8b5cf6;' : ''; ?>">Kirim 🚀</button>
+                        </form>
 
-                        <div class="msg-bubble msg-sent">
-                            Halo, selamat siang. Tarik napas dalam-dalam dulu ya. Apakah ini pertama kalinya Anda merasakan cemas seperti ini secara tiba-tiba? Coba ceritakan lebih detail aktivitas Anda pagi ini.
-                            <span class="msg-time">10:35 WIB</span>
+                    <?php else: ?>
+                        <div style="flex:1; display:flex; justify-content:center; align-items:center; color:#94a3b8; flex-direction:column;">
+                            <h2 style="font-size:3rem; margin-bottom:10px;">💬</h2>
+                            <p>Pilih obrolan di sebelah kiri untuk melihat pesan.</p>
+                            <button class="btn-back-chat" style="display:block; margin-top:20px; background:#e2e8f0; padding:10px 20px; border-radius:8px;" onclick="closeChatMobile(event)">Lihat Daftar Kontak</button>
                         </div>
-
-                        <div class="msg-bubble msg-received">
-                            Sudah beberapa kali dok akhir-akhir ini. Pagi ini saya cuma minum kopi lalu bersiap kerja seperti biasa. Saya tidak tahu pasti dok, tiba-tiba saja jantung berdebar cepat kalau ingat pekerjaan.
-                            <span class="msg-time">10:45 WIB</span>
-                        </div>
-                    </div>
-
-                    <div class="chat-input-box">
-                        <button class="btn-attach" title="Kirim Lampiran/File">📎</button>
-                        <input type="text" id="messageInput" placeholder="Ketik pesan balasan Anda di sini..." onkeypress="kirimPesanEnter(event)">
-                        <button class="btn-send" title="Kirim Pesan" onclick="kirimPesan()">➤</button>
-                    </div>
+                    <?php endif; ?>
                 </div>
 
             </div>
@@ -312,53 +416,28 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Konsultan') {
             }
         }
 
-        // Logika Toggle Tampilan Chat di Mobile
+        // Logika Tampilan Chat di Mobile
         const chatWrapper = document.getElementById('chatWrapper');
 
         function openChatMobile() {
             if(window.innerWidth <= 900) {
                 chatWrapper.classList.add('show-chat');
             }
-            const chatMessages = document.getElementById('chatMessages');
-            chatMessages.scrollTop = chatMessages.scrollHeight;
         }
 
-        function closeChatMobile() {
+        function closeChatMobile(e) {
+            if(e) e.preventDefault();
             chatWrapper.classList.remove('show-chat');
+            window.history.pushState({}, document.title, "pesankonsultan.php");
         }
 
-        // Auto scroll to bottom pada awal load
+        // Auto scroll ke pesan terbawah
         window.onload = function() {
             const chatMessages = document.getElementById('chatMessages');
-            chatMessages.scrollTop = chatMessages.scrollHeight;
-        };
-
-        // Fungsi kirim pesan sederhana untuk mockup
-        function kirimPesan() {
-            const input = document.getElementById('messageInput');
-            const pesan = input.value.trim();
-            if (pesan !== "") {
-                const chatArea = document.getElementById('chatMessages');
-                
-                const waktu = new Date();
-                const jam = waktu.getHours().toString().padStart(2, '0') + ":" + waktu.getMinutes().toString().padStart(2, '0') + " WIB";
-
-                const bubbleBaru = `
-                    <div class="msg-bubble msg-sent">
-                        ${pesan}
-                        <span class="msg-time">${jam}</span>
-                    </div>
-                `;
-                
-                chatArea.innerHTML += bubbleBaru;
-                input.value = ""; 
-                chatArea.scrollTop = chatArea.scrollHeight; 
+            if(chatMessages) {
+                chatMessages.scrollTop = chatMessages.scrollHeight;
             }
-        }
-
-        function kirimPesanEnter(event) {
-            if (event.key === "Enter") { kirimPesan(); }
-        }
+        };
     </script>
 </body>
 </html>

@@ -35,10 +35,10 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['submit_kuisoner'])) {
     $cek_riwayat = mysqli_query($koneksi, "SELECT id_kuisoner FROM kuisoner WHERE id_pasien = '$id_pasien' AND jenis_kuisoner = '$jenis'");
     
     if (mysqli_num_rows($cek_riwayat) > 0) {
-        // REPLACE / UPDATE JIKA SUDAH ADA
+        // REPLACE / UPDATE JIKA SUDAH ADA (tanggal_isi akan otomatis terupdate)
         $query_save = "UPDATE kuisoner SET skor = '$skor', kategori_hasil = '$kategori', tanggal_isi = CURRENT_TIMESTAMP WHERE id_pasien = '$id_pasien' AND jenis_kuisoner = '$jenis'";
     } else {
-        // INSERT JIKA BELUM PERNAH
+        // INSERT JIKA BELUM PERNAH (tanggal_isi otomatis menggunakan waktu saat insert dari skema DB)
         $query_save = "INSERT INTO kuisoner (id_pasien, jenis_kuisoner, skor, kategori_hasil) VALUES ('$id_pasien', '$jenis', '$skor', '$kategori')";
     }
     
@@ -105,7 +105,7 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
         .table-riwayat { width: 100%; border-collapse: collapse; }
         .table-riwayat th, .table-riwayat td { padding: 15px; text-align: left; border-bottom: 1px solid #e2e8f0; }
         .table-riwayat th { background: #f1f5f9; color: #475569; font-weight: 600; font-size: 0.95rem; }
-        .table-riwayat td { color: #1e293b; font-size: 1rem; font-weight: 500;}
+        .table-riwayat td { color: #1e293b; font-size: 0.95rem; font-weight: 500;}
         
         .badge { padding: 6px 15px; border-radius: 20px; font-size: 0.85rem; font-weight: 700; text-transform: uppercase;}
         .badge.normal { background: #dcfce7; color: #166534; }
@@ -125,7 +125,6 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
             <a href="dashboardpasien.php" class="btn-back">⬅ Kembali ke Dashboard</a>
         </header>
 
-        <!-- KOTAK PILIHAN TES & KUESIONER -->
         <div class="card">
             <div class="card-header">
                 <h2 style="margin: 0;">Pilih Topik Evaluasi</h2>
@@ -146,7 +145,6 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
                 </div>
             </div>
 
-            <!-- CONTAINER KUISONER -->
             <div id="kuesioner-container" class="question-box">
                 <h3 id="judul_form" style="margin-top: 15px; margin-bottom: 25px; color:#0f766e; border-left: 4px solid #0d9488; padding-left: 10px; font-size: 1.4rem;">Formulir</h3>
                 
@@ -154,15 +152,13 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
                     <input type="hidden" name="jenis_kuisoner" id="input_jenis">
                     
                     <div id="daftar_pertanyaan">
-                        <!-- Pertanyaan akan di-generate oleh JS -->
-                    </div>
+                        </div>
 
                     <button type="submit" name="submit_kuisoner" class="btn-submit">Selesaikan & Hitung Hasil Saya</button>
                 </form>
             </div>
         </div>
 
-        <!-- KOTAK HASIL RIWAYAT TERAKHIR -->
         <div class="card">
             <div class="card-header">
                 <h2 style="margin: 0;">Hasil Evaluasi Terakhir Anda</h2>
@@ -172,6 +168,7 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
                     <thead>
                         <tr>
                             <th>Evaluasi</th>
+                            <th>Terakhir Diisi</th>
                             <th>Total Skor</th>
                             <th>Tingkat Keparahan</th>
                         </tr>
@@ -185,16 +182,20 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
                                 if ($kategori == 'ringan') $badge_class = 'ringan';
                                 if ($kategori == 'sedang') $badge_class = 'sedang';
                                 if ($kategori == 'berat') $badge_class = 'berat';
+                                
+                                // Format tanggal agar lebih mudah dibaca (Misal: 25 Mei 2026, 14:30 WIB)
+                                $tanggal_isi = date('d M Y, H:i', strtotime($row['tanggal_isi']));
                         ?>
                             <tr>
                                 <td>Kuesioner <?php echo htmlspecialchars($row['jenis_kuisoner']); ?></td>
+                                <td style="color: #64748b; font-size: 0.85rem;"><?php echo $tanggal_isi; ?> WIB</td>
                                 <td><?php echo $row['skor']; ?> Poin</td>
                                 <td><span class="badge <?php echo $badge_class; ?>"><?php echo htmlspecialchars($row['kategori_hasil']); ?></span></td>
                             </tr>
                         <?php 
                             } 
                         } else {
-                            echo "<tr><td colspan='3' style='text-align:center; color:#94a3b8; padding: 25px;'>Anda belum menyelesaikan evaluasi apa pun. Silakan pilih topik di atas.</td></tr>";
+                            echo "<tr><td colspan='4' style='text-align:center; color:#94a3b8; padding: 25px;'>Anda belum menyelesaikan evaluasi apa pun. Silakan pilih topik di atas.</td></tr>";
                         }
                         ?>
                     </tbody>
@@ -203,7 +204,6 @@ $q_riwayat = mysqli_query($koneksi, "SELECT * FROM kuisoner WHERE id_pasien = '$
         </div>
     </div>
 
-    <!-- DATA PERTANYAAN (JS) -->
     <script>
         // Bank Soal Diperdalam (10 Pertanyaan Per Kategori)
         const bankPertanyaan = {

@@ -28,10 +28,11 @@ $total_pasien = mysqli_fetch_assoc($q_pasien)['total'];
 $q_menunggu = mysqli_query($koneksi, "SELECT COUNT(*) as total FROM sesi_konsultasi WHERE id_konsultan = '$id_konsultan' AND status_sesi = 'Pending'");
 $menunggu_konfirmasi = mysqli_fetch_assoc($q_menunggu)['total'];
 
-// Pendapatan Bersih (Kotor - 10% Potongan Admin)
+// Perhitungan Pendapatan Detail
 $q_pendapatan = mysqli_query($koneksi, "SELECT SUM(t.nominal) as total_kotor FROM transaksi t JOIN sesi_konsultasi s ON t.id_sesi = s.id_sesi WHERE s.id_konsultan = '$id_konsultan' AND t.status_pembayaran = 'Success'");
 $total_kotor = mysqli_fetch_assoc($q_pendapatan)['total_kotor'] ?? 0;
-$pendapatan_bersih = $total_kotor * 0.90;
+$potongan_platform = $total_kotor * 0.10; // Potongan 10%
+$pendapatan_bersih = $total_kotor - $potongan_platform;
 
 // Rating Konsultan
 $q_rating = mysqli_query($koneksi, "SELECT AVG(nilai_rating) as avg_rating, COUNT(id_rating) as total_ulasan FROM rating WHERE id_konsultan = '$id_konsultan'");
@@ -50,8 +51,17 @@ $q_jadwal = mysqli_query($koneksi, "
     ORDER BY s.tanggal_waktu ASC LIMIT 5
 ");
 
-// --- 4. FETCHING TUGAS LAPORAN BELUM SELESAI ---
-// Mencari sesi yang "Completed" tapi belum ada di tabel "laporan_sesi"
+// --- 4. FETCHING DETAIL TRANSAKSI MASUK ---
+$q_transaksi = mysqli_query($koneksi, "
+    SELECT t.id_transaksi, t.nominal, t.tanggal_bayar, u.nama as nama_pasien, s.tanggal_waktu
+    FROM transaksi t 
+    JOIN sesi_konsultasi s ON t.id_sesi = s.id_sesi
+    JOIN users u ON s.id_pasien = u.id_user
+    WHERE s.id_konsultan = '$id_konsultan' AND t.status_pembayaran = 'Success'
+    ORDER BY t.tanggal_bayar DESC LIMIT 5
+");
+
+// --- 5. FETCHING TUGAS LAPORAN BELUM SELESAI ---
 $q_laporan_pending = mysqli_query($koneksi, "
     SELECT s.id_sesi, s.tanggal_waktu, u.nama as nama_pasien 
     FROM sesi_konsultasi s 
@@ -61,8 +71,7 @@ $q_laporan_pending = mysqli_query($koneksi, "
     ORDER BY s.tanggal_waktu DESC LIMIT 4
 ");
 
-// --- 5. FETCHING PASIEN PERLU PERHATIAN (MOOD ALERT) ---
-// Mencari pasien dari konsultan ini yang moodnya sedih/sangat sedih dalam 7 hari terakhir
+// --- 6. FETCHING PASIEN PERLU PERHATIAN (MOOD ALERT) ---
 $q_mood_alert = mysqli_query($koneksi, "
     SELECT m.emosi, m.tanggal, m.deskripsi, u.nama as nama_pasien
     FROM mood m
@@ -110,7 +119,7 @@ $q_mood_alert = mysqli_query($koneksi, "
             flex-direction: column;
             position: fixed;
             height: 100vh;
-            z-index: 1000; /* Ditambahkan z-index */
+            z-index: 1000;
         }
 
         .sidebar-header {
@@ -258,6 +267,12 @@ $q_mood_alert = mysqli_query($koneksi, "
             gap: 20px;
             margin-bottom: 25px;
         }
+        
+        .full-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            margin-bottom: 25px;
+        }
 
         .card {
             background: white;
@@ -312,15 +327,9 @@ $q_mood_alert = mysqli_query($koneksi, "
             display: inline-block;
         }
 
-        .status-badge.pending {
-            background: #fef3c7;
-            color: #b45309;
-        }
-
-        .status-badge.approved {
-            background: #dcfce7;
-            color: #15803d;
-        }
+        .status-badge.pending { background: #fef3c7; color: #b45309; }
+        .status-badge.approved { background: #dcfce7; color: #15803d; }
+        .status-badge.success { background: #dcfce7; color: #15803d; }
 
         .btn-primary-small {
             background: #0d9488;
@@ -355,7 +364,6 @@ $q_mood_alert = mysqli_query($koneksi, "
             background: #f0fdfa;
         }
 
-        /* LIST STYLES FOR ALERTS & REPORTS */
         .alert-list {
             list-style: none;
             display: flex;
@@ -388,15 +396,43 @@ $q_mood_alert = mysqli_query($koneksi, "
             color: #64748b;
             line-height: 1.4;
         }
+        
+        /* BOX PENDAPATAN DETAIL */
+        .income-details {
+            display: flex;
+            background: #f8fafc;
+            border-radius: 8px;
+            border: 1px dashed #cbd5e1;
+            padding: 15px;
+            margin-bottom: 20px;
+            gap: 20px;
+            justify-content: space-around;
+        }
+        
+        .income-item {
+            text-align: center;
+        }
+        
+        .income-item span {
+            display: block;
+            font-size: 0.8rem;
+            color: #64748b;
+            font-weight: 600;
+            margin-bottom: 5px;
+        }
 
-        /* =======================================================
-           RESPONSIVE MOBILE CSS (DITAMBAHKAN)
-           ======================================================= */
+        .income-item strong {
+            font-size: 1.1rem;
+            color: #1e293b;
+        }
+
+        .income-item.red strong { color: #ef4444; }
+        .income-item.green strong { color: #10b981; }
+
+        /* RESPONSIVE */
         .menu-btn { display: none; background: none; border: none; font-size: 1.8rem; color: #1e293b; cursor: pointer; padding-right: 15px; }
         .sidebar-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.5); z-index: 999; display: none; opacity: 0; transition: 0.3s; backdrop-filter: blur(2px); }
         .sidebar-overlay.show { display: block; opacity: 1; }
-        
-        /* Pelindung tabel agar bisa digeser di layar kecil */
         .table-responsive { width: 100%; overflow-x: auto; }
 
         @media (max-width: 992px) {
@@ -413,54 +449,13 @@ $q_mood_alert = mysqli_query($koneksi, "
             
             .stats-grid { grid-template-columns: repeat(2, 1fr); }
             .content-grid { grid-template-columns: 1fr; }
+            
+            .income-details { flex-direction: column; gap: 10px; align-items: flex-start; }
+            .income-item { text-align: left; display: flex; justify-content: space-between; width: 100%; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;}
         }
 
         @media (max-width: 576px) {
             .stats-grid { grid-template-columns: 1fr; }
-        }
-        /* =======================================================
-           PERBAIKAN RESPONSIVITAS KHUSUS HEADER / TOPBAR (MOBILE)
-           ======================================================= */
-        @media (max-width: 992px) {
-            .topbar { 
-                display: flex !important;
-                flex-direction: row !important; /* Menjaga elemen tetap sebaris */
-                align-items: flex-start !important; 
-                justify-content: space-between !important;
-                gap: 10px !important;
-                margin-bottom: 20px !important;
-                position: relative !important;
-            }
-            .topbar-left, .topbar > div:first-child { 
-                display: flex !important; 
-                align-items: flex-start !important; 
-                flex: 1 !important; /* Mengambil sisa ruang agar teks bisa membungkus ke bawah */
-                gap: 12px !important;
-            }
-            .topbar h1 { 
-                font-size: 1.25rem !important; /* Mengecilkan ukuran font judul di HP */
-                line-height: 1.3 !important;
-                margin-bottom: 4px !important;
-                margin-top: 2px !important;
-            }
-            .topbar .text-muted {
-                font-size: 0.8rem !important; /* Mengecilkan teks deskripsi */
-                line-height: 1.4 !important;
-            }
-            .user-profile, .topbar > a { 
-                position: static !important; /* Menghapus posisi absolute agar tidak menabrak teks */
-                flex-shrink: 0 !important; /* Mencegah foto profil menjadi gepeng */
-                margin-top: 2px !important;
-            }
-            .avatar, .avatar-admin { 
-                width: 42px !important; /* Menyesuaikan ukuran avatar untuk layar kecil */
-                height: 42px !important; 
-            }
-            .menu-btn {
-                margin-top: 0px !important;
-                padding-right: 5px !important;
-                font-size: 1.8rem !important;
-            }
         }
     </style>
 </head>
@@ -531,6 +526,68 @@ $q_mood_alert = mysqli_query($koneksi, "
                 <div class="stat-card" style="background: linear-gradient(135deg, #0ea5e9 0%, #0369a1 100%); border: none;">
                     <h3 style="color: #bae6fd;">Pendapatan Bersih</h3>
                     <div class="value" style="color: white; font-size: 1.4rem;">Rp <?php echo number_format($pendapatan_bersih, 0, ',', '.'); ?></div>
+                </div>
+            </div>
+
+            <!-- BAGIAN DETAIL TRANSAKSI & PENDAPATAN (DITAMBAHKAN) -->
+            <div class="full-grid">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Detail Pendapatan & Transaksi Masuk Terakhir</h2>
+                        <a href="transaksikonsultan.php" class="btn-outline-small">Lihat Semua</a>
+                    </div>
+                    
+                    <div class="income-details">
+                        <div class="income-item">
+                            <span>Total Pendapatan Kotor</span>
+                            <strong>Rp <?php echo number_format($total_kotor, 0, ',', '.'); ?></strong>
+                        </div>
+                        <div class="income-item red">
+                            <span>Potongan Platform (10%)</span>
+                            <strong>- Rp <?php echo number_format($potongan_platform, 0, ',', '.'); ?></strong>
+                        </div>
+                        <div class="income-item green">
+                            <span>Total Pendapatan Bersih</span>
+                            <strong>Rp <?php echo number_format($pendapatan_bersih, 0, ',', '.'); ?></strong>
+                        </div>
+                    </div>
+
+                    <div class="table-responsive">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>ID Trx</th>
+                                    <th>Tanggal Bayar</th>
+                                    <th>Pasien</th>
+                                    <th>Nominal Masuk</th>
+                                    <th>Sesi Rujukan</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php
+                                if (mysqli_num_rows($q_transaksi) > 0) {
+                                    while ($t = mysqli_fetch_assoc($q_transaksi)) {
+                                        $tgl_bayar = date('d M Y, H:i', strtotime($t['tanggal_bayar']));
+                                        $tgl_sesi = date('d M Y', strtotime($t['tanggal_waktu']));
+                                ?>
+                                        <tr>
+                                            <td style="font-weight: 600;">#<?php echo htmlspecialchars($t['id_transaksi']); ?></td>
+                                            <td style="white-space: nowrap;"><?php echo $tgl_bayar; ?></td>
+                                            <td><?php echo htmlspecialchars($t['nama_pasien']); ?></td>
+                                            <td style="font-weight: 600; color: #10b981;">+ Rp <?php echo number_format($t['nominal'], 0, ',', '.'); ?></td>
+                                            <td style="font-size: 0.85rem; color: #64748b;"><?php echo $tgl_sesi; ?></td>
+                                            <td><span class="status-badge success">Sukses</span></td>
+                                        </tr>
+                                <?php
+                                    }
+                                } else {
+                                    echo "<tr><td colspan='6' style='text-align: center; color: #94a3b8; padding: 20px;'>Belum ada transaksi sukses yang masuk.</td></tr>";
+                                }
+                                ?>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
 
